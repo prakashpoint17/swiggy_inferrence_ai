@@ -16,4 +16,8 @@ class AgentStates(TypedDict):
     results: dict[str, Any]
     answer: str
     error: str
+    retry_count: int
+    
+    # Conversational memory
+    chat_history: list[dict[str, str]]
     

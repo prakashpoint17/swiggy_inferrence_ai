@@ -1,6 +1,8 @@
+
 from pprint import pprint
 
 from app.tools.sql_executor import execute_sql
+from app.database.schema import get_database_schema
 
 
 query = """
@@ -17,7 +19,11 @@ LIMIT 5;
 """
 
 try:
-    result = execute_sql(query)
+    # Retrieve actual database schema
+    schema = get_database_schema()
+
+    # Execute SQL with schema validation
+    result = execute_sql(query, schema)
 
     print("\n========== QUERY RESULTS ==========\n")
     print("Columns:", result["columns"])

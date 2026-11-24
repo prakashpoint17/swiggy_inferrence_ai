@@ -5,6 +5,7 @@ from app.database.schema import get_database_schema
 from app.llm.gemini_client import ask_gemini
 from app.tools.sql_validator import validate_sql
 
+MAX_RETRIES = 2
 
 def retrieve_schema(state):
     """Retrieve the actual database schema and store it in the state."""
@@ -28,6 +29,13 @@ def generate_sql(state):
     
     schema_context = json.dumps(schema, indent=2)
     
+    chat_history = state.get("chat_history", [])
+    
+    history_context = json.dumps(
+    chat_history,
+    indent=2
+    ) 
+    
     prompt = f"""
             You are an expert MySQL 8 database analyst.
 
@@ -38,6 +46,17 @@ def generate_sql(state):
 
             USER QUESTION:
             {question}
+            
+            CONVERSATION HISTORY:
+            {history_context}
+
+            IMPORTANT:
+            1. Use conversation history to understand follow-up questions.
+            2. Resolve references such as "top three", "those restaurants",
+            and "their ratings" using previous conversation context.
+            3. Treat the latest user question as the current request.
+            4. Generate SQL for the resolved request.
+            5. Use only the actual database schema.
 
             INSTRUCTIONS:
             1. Generate a valid MySQL 8 SELECT query.
@@ -51,6 +70,13 @@ def generate_sql(state):
             """
 
     sql = ask_gemini(prompt)
+    
+    # TEMPORARY TEST: Simulate an incorrect SQL column
+    # sql = """
+    # SELECT InvalidColumn
+    # FROM restaurants
+    # LIMIT 5
+    # """
 
     print("[AGENT] SQL generated successfully.")
 
@@ -93,7 +119,7 @@ def execute_generated_sql(state):
         return {}
 
     try:
-        results = execute_sql(state["sql"])
+        results = execute_sql(state["sql"], state["schema"])
 
         print(
             f"[AGENT] Query executed successfully. "
@@ -145,21 +171,93 @@ def generate_answer(state):
     answer = ask_gemini(prompt)
 
     print("[AGENT] Final answer generated.")
+    
+    chat_history = state.get("chat_history", [])
+
+    updated_history = chat_history + [
+        {
+            "role": "user",
+            "content": state["question"]
+        },
+        {
+            "role": "assistant",
+            "content": answer
+        }
+    ]
 
     return {
-        "answer": answer
+        "answer": answer,
+        "chat_history": updated_history
     }
-    
+        
 def route_after_validation(state):
-    
+        
     if state.get("error"):
+        if state["retry_count"] < MAX_RETRIES:
+            return "retry_sql"
         return "end"
-    
+
     return "execute_sql"
 
 def route_after_execution(state):
     
     if state.get("error"):
+        if state["retry_count"] < MAX_RETRIES:
+            return "retry_sql"
         return "end"
 
     return "generate_answer"
+
+
+
+def retry_sql_generation(state):
+    
+    print("\n[AGENT] SQL error detected. Requesting correction from Gemini...")
+    
+    retry_count = state["retry_count"] + 1
+    
+    question = state["question"]
+    schema = state["schema"]
+    previous_sql = state["sql"]
+    error = state["error"]
+    
+    schema_context = json.dumps(schema,indent=2)
+    
+    prompt = f"""
+        You are an expert MySQL 8 database analyst.
+
+        DATABASE: SwiggyDB_new
+
+        ACTUAL DATABASE SCHEMA:
+        {schema_context}
+
+        USER QUESTION:
+        {question}
+
+        PREVIOUS INCORRECT SQL:
+        {previous_sql}
+
+        ERROR MESSAGE:
+        {error}
+
+        TASK:
+        Correct the previous SQL query so it answers the original user question.
+
+        RULES:
+        1. Generate only a valid MySQL 8 SELECT query.
+        2. Use only existing tables and columns.
+        3. Follow the actual foreign key relationships.
+        4. Fix the reported error.
+        5. Do not generate INSERT, UPDATE, DELETE, DROP or other write operations.
+        6. Return only SQL without Markdown fences or explanations.
+        """
+        
+    corrected_sql = ask_gemini(prompt)
+    
+    print(f"[AGENT] SQL regenerated. Retry {retry_count}/{MAX_RETRIES}.")
+    
+    return {
+        "sql": corrected_sql,
+        "retry_count": retry_count,
+        "error": ""
+    }
